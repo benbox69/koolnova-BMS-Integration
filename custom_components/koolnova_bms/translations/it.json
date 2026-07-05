@@ -22,6 +22,7 @@
                     "Parity": "Parità",
                     "Stopbits": "Numero di bit di stop",
                     "Timeout": "Timeout",
+                    "Update_interval": "Intervallo di aggiornamento in secondi",
                     "Debug": "Debug"
                 }
             },
@@ -37,7 +38,15 @@
                     "Reconnect_delay_min": "Tempo minimo di riconnessione",
                     "Reconnect_delay_max": "Tempo massimo di riconnessione",
                     "Timeout": "Timeout",
+                    "Update_interval": "Intervallo di aggiornamento in secondi",
                     "Debug": "Debug"
+                }
+            },
+            "table_version": {
+                "title": "Versione del sistema Koolnova",
+                "description": "Seleziona la tabella dei registri Modbus usata dal sistema Koolnova. Usa il rilevamento automatico in caso di dubbio.",
+                "data": {
+                    "Table_version": "Versione della tabella Modbus"
                 }
             },
             "areas": {
@@ -55,6 +64,24 @@
             "area_not_registered": "Questa area non è registrata nel sistema Koolnova",
             "area_already_configured": "Questa area è già configurata",
             "zone_id_error": "L'ID dell'area deve essere un numero compreso tra 1 e 16"
+        },
+        "abort": {
+            "already_configured": "Questo controller Koolnova è già configurato"
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Opzioni Koolnova BMS",
+                "description": "Modifica l'intervallo di polling e le impostazioni di connessione Modbus RTU quando disponibili.",
+                "data": {
+                    "Device": "Dispositivo di comunicazione RS485 Modbus",
+                    "Update_interval": "Intervallo di aggiornamento in secondi"
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "Impossibile connettersi al sistema Koolnova"
         }
     }
 }
