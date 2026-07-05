@@ -1,7 +1,6 @@
 """ local API to manage system, engines and areas """ 
 
 import logging as log
-import asyncio
 import warnings
 
 from homeassistant.helpers.entity import DeviceInfo
@@ -239,6 +238,9 @@ class Koolnova:
         self._name = name
         self._debug = debug
         self._timeout = timeout
+        self._table_version = const.normalize_table_version(
+            kwargs.get('table_version')
+        )
         self.__dict__.update(kwargs)
         if self._mode == "Modbus RTU":
             self._rtu_port = kwargs.get('port', '')
@@ -255,7 +257,8 @@ class Koolnova:
                                         baudrate=self._rtu_baudrate,
                                         parity=self._rtu_parity,
                                         bytesize=self._rtu_bytesize,
-                                        stopbits=self._rtu_stopbits)
+                                        stopbits=self._rtu_stopbits,
+                                        table_version=self._table_version)
         elif self._mode == "Modbus TCP":
             self._tcp_port = kwargs.get('port', const.DEFAULT_TCP_PORT)
             self._tcp_addr = kwargs.get('addr', const.DEFAULT_TCP_ADDR)
@@ -271,7 +274,8 @@ class Koolnova:
                                         modbus=self._tcp_modbus,
                                         retries=self._tcp_retries,
                                         reco_delay_min=self._tcp_reco_delay_min,
-                                        reco_delay_max=self._tcp_reco_delay_max)
+                                        reco_delay_max=self._tcp_reco_delay_max,
+                                        table_version=self._table_version)
         else:
             raise InitialisationError('unknown mode ({})'.format(self._mode))
         self._global_mode = const.GlobalMode.COLD
@@ -279,6 +283,156 @@ class Koolnova:
         self._sys_state = const.SysState.SYS_STATE_OFF
         self._engines = []
         self._areas = []
+        self._system_registers = {}
+        self._v2_registers = {}
+
+    @property
+    def table_version(self) -> str:
+        """Return the normalized Modbus table version."""
+        return self._table_version
+
+    @property
+    def supports_efficiency(self) -> bool:
+        """Return whether this table version supports scalar efficiency."""
+        return self._client.supports_efficiency
+
+    @property
+    def v2_registers(self) -> dict:
+        """Return raw Koolnova 2.0 advanced register values."""
+        return self._v2_registers
+
+    @property
+    def system_registers(self) -> dict:
+        """Return raw common system register values."""
+        return self._system_registers
+
+    async def _async_update_system_registers(self) -> bool:
+        """Update common system values from one Operations snapshot.
+
+        The snapshot is used for both V1 and V2 so global mode, system state and
+        system diagnostic registers stay on the same refresh path for both
+        table versions.
+
+        Returns:
+            True when common system values were refreshed, False otherwise.
+        """
+        ret, values = await self._client.async_system_snapshot()
+        if not ret:
+            _LOGGER.error("Error retreiving Koolnova system snapshot")
+            return False
+
+        self._global_mode = values["global_mode"]
+        self._efficiency = values["efficiency"]
+        self._sys_state = values["system_status"]
+        self._system_registers = {
+            "communication_config": values["communication_config"],
+            "modbus_address": values["modbus_address"],
+            "infrared_receiver_id": values["infrared_receiver_id"],
+        }
+        return True
+
+    async def _async_update_v2_registers(self) -> bool:
+        """Update raw Koolnova 2.0 advanced register values.
+
+        These values back the V2-only sensors, numbers, switches and selects.
+        Operations handles the Modbus block boundaries, including the 40124 gap.
+
+        Returns:
+            True when the v2 snapshot was refreshed or not needed, False on
+            read failure.
+        """
+        if self._table_version != const.TABLE_VERSION_V2:
+            self._v2_registers = {}
+            return True
+
+        ret, values = await self._client.async_v2_registers_snapshot()
+        if not ret:
+            _LOGGER.error("Error retreiving Koolnova v2 register snapshot")
+            return False
+        self._v2_registers = values
+        return True
+
+    async def _async_update_engines(self) -> bool:
+        """Update AC1-AC4 engine values from one Operations snapshot.
+
+        This replaces twelve per-engine reads while preserving the existing
+        Engine objects consumed by Home Assistant entities.
+
+        Returns:
+            True when all engine values were refreshed, False otherwise.
+        """
+        ret, engine_values = await self._client.async_engines_snapshot()
+        if not ret:
+            _LOGGER.error("Error retreiving Koolnova engines snapshot")
+            return False
+
+        if len(self._engines) != const.NUM_OF_ENGINES:
+            self._engines = [
+                Engine(engine_id=idx)
+                for idx in range(1, const.NUM_OF_ENGINES + 1)
+            ]
+
+        for idx, values in enumerate(engine_values):
+            self._engines[idx].throughput = values["throughput"]
+            self._engines[idx].state = values["state"]
+            self._engines[idx].order_temp = values["order_temp"]
+        return True
+
+    async def _async_write_v2_register(self,
+                                        label:str,
+                                        write_register,
+                                        read_register,
+                                        *args,
+                                        ):
+        """Write a Koolnova 2.0 register and refresh only its snapshot value."""
+        if self._table_version != const.TABLE_VERSION_V2:
+            raise UpdateValueError("Koolnova v2 register {} is not supported by this Modbus table".format(label))
+
+        try:
+            ret = await write_register(*args)
+        except ValueError as err:
+            _LOGGER.error("[V2] Invalid value for register %s: %s", label, err)
+            raise UpdateValueError(str(err)) from err
+        if not ret:
+            _LOGGER.error("[V2] Error writing register %s", label)
+            raise UpdateValueError("Error writing Koolnova v2 register {}".format(label))
+
+        ret, value = await read_register()
+        if not ret:
+            _LOGGER.error("[V2] Error refreshing register %s after write", label)
+            raise UpdateValueError("Error refreshing Koolnova v2 register {} after write".format(label))
+        self._v2_registers[label] = value
+        return value
+
+    async def _async_v2_register_raw(self,
+                                        label:str,
+                                        read_register,
+                                        ) -> int:
+        """Return the current raw value for a Koolnova 2.0 register snapshot."""
+        if self._table_version != const.TABLE_VERSION_V2:
+            raise UpdateValueError("Koolnova v2 register {} is not supported by this Modbus table".format(label))
+
+        value = self._v2_registers.get(label)
+        if value is None:
+            ret, value = await read_register()
+            if not ret:
+                _LOGGER.error("[V2] Error reading register %s before write", label)
+                raise UpdateValueError("Error reading Koolnova v2 register {} before write".format(label))
+            self._v2_registers[label] = value
+
+        if isinstance(value, dict):
+            return int(value["raw"])
+        return int(value)
+
+    @staticmethod
+    def _replace_bit(raw:int,
+                        bit:int,
+                        value:bool,
+                        ) -> int:
+        """Return raw with one bit replaced by the requested boolean value."""
+        if value:
+            return raw | (1 << bit)
+        return raw & ~(1 << bit)
 
     def _area_defined(self, 
                         id_search:int = 0,
@@ -299,37 +453,23 @@ class Koolnova:
 
     async def async_update(self) -> bool:
         ''' update values from modbus '''
-        _LOGGER.debug("Retreive system status ...")
-        ret, self._sys_state = await self._client.async_system_status()
-        if not ret:
-            _LOGGER.error("Error retreiving system status")
-            self._sys_state = const.SysState.SYS_STATE_OFF
-            return False
-
-        _LOGGER.debug("Retreive global mode ...")
-        ret, self._global_mode = await self._client.async_global_mode()
-        if not ret:
-            _LOGGER.error("Error retreiving global mode")
-            self._global_mode = const.GlobalMode.COLD
-            return False
-
-        _LOGGER.debug("Retreive efficiency ...")
-        ret, self._efficiency = await self._client.async_efficiency()
-        if not ret:
-            _LOGGER.error("Error retreiving efficiency")
-            self._efficiency = const.Efficiency.LOWER_EFF
-            return False
-        
-        await asyncio.sleep(0.1)
-
         _LOGGER.debug("Retreive engines ...")
-        for idx in range(1, const.NUM_OF_ENGINES + 1):
-            engine = Engine(engine_id = idx)
-            ret, engine.throughput = await self._client.async_engine_throughput(engine_id = idx)
-            ret, engine.state = await self._client.async_engine_state(engine_id = idx)
-            ret, engine.order_temp = await self._client.async_engine_order_temp(engine_id = idx)
-            self._engines.append(engine)
-            await asyncio.sleep(0.1)
+        ret = await self._async_update_engines()
+        if not ret:
+            return False
+
+        _LOGGER.debug("Retreive common system registers ...")
+        ret = await self._async_update_system_registers()
+        if not ret:
+            return False
+
+        if self._table_version == const.TABLE_VERSION_V2:
+            _LOGGER.debug("Retreive Koolnova v2 advanced registers ...")
+            ret = await self._async_update_v2_registers()
+            if not ret:
+                return False
+        else:
+            self._v2_registers = {}
         return True
 
     async def async_connect(self) -> bool:
@@ -444,9 +584,30 @@ class Koolnova:
         return True, self._areas[idx]
 
     async def async_update_all_areas(self) -> list:
-        """ update all areas registered and all engines values """
-        ##### Areas
-        _ret, _vals = await self._client.async_areas_registered()
+        """Refresh the full device snapshot used by the Home Assistant coordinator.
+
+        This is the central polling entry point used by `KoolnovaCoordinator`.
+        It updates the in-memory Area and Engine objects in place, refreshes the
+        common global/system values for both V1 and V2 tables, and adds the V2
+        advanced register snapshot when the configured table version supports it.
+
+        The returned dictionary is passed directly to coordinator entities, so
+        its keys are part of the integration's internal data contract:
+        - `areas`: registered zone objects consumed by climate entities.
+        - `engines`: AC1-AC4 engine objects consumed by diagnostic entities.
+        - `glob`, `eff`, `sys`: current global mode, efficiency and HVAC state.
+        - `system_registers`: common Modbus diagnostic registers.
+        - `v2_registers`: V2-only decoded register snapshot, or an empty dict for V1.
+
+        Returns:
+            Coordinator data dictionary when every required Modbus read succeeds;
+            None when any required block cannot be refreshed.
+        """
+        # Refresh only Home Assistant configured zones; they cannot appear by themselves.
+        configured_zone_ids = [_area.id_zone for _area in self._areas]
+        _ret, _vals = await self._client.async_areas_registered(
+            zone_ids=configured_zone_ids
+        )
         if not _ret:
             _LOGGER.error("Error retreiving areas values")
             return None
@@ -462,35 +623,31 @@ class Koolnova:
                         self._areas[_idx].real_temp = v['real_temp']
                         self._areas[_idx].order_temp = v['order_temp']
 
-        ##### Engines
-        for _idx in range(1, const.NUM_OF_ENGINES + 1):
-            ret, self._engines[_idx - 1].throughput = await self._client.async_engine_throughput(engine_id = _idx)
-            ret, self._engines[_idx - 1].state = await self._client.async_engine_state(engine_id = _idx)
-            ret, self._engines[_idx - 1].order_temp = await self._client.async_engine_order_temp(engine_id = _idx)
-
-        ##### Global mode
-        ret, self._global_mode = await self._client.async_global_mode()
+        # Refresh AC1-AC4 engine values used by diagnostic entities.
+        ret = await self._async_update_engines()
         if not ret:
-            _LOGGER.error("Error retreiving global mode")
-            self._global_mode = const.GlobalMode.COLD
+            return None
 
-        ##### Efficiency
-        ret, self._efficiency = await self._client.async_efficiency()
+        # Refresh common global/system registers shared by V1 and V2 tables.
+        ret = await self._async_update_system_registers()
         if not ret:
-            _LOGGER.error("Error retreiving efficiency")
-            self._efficiency = const.Efficiency.LOWER_EFF
+            return None
 
-        ##### Sys state
-        ret, self._sys_state = await self._client.async_system_status()
-        if not ret:
-            _LOGGER.error("Error retreiving system status")
-            self._sys_state = const.SysState.SYS_STATE_OFF
+        if self._table_version == const.TABLE_VERSION_V2:
+            # Refresh V2-only advanced registers used by V2 entities.
+            ret = await self._async_update_v2_registers()
+            if not ret:
+                return None
+        else:
+            self._v2_registers = {}
 
         return {"areas": self._areas, 
                 "engines": self._engines,
                 "glob": self._global_mode,
                 "eff": self._efficiency,
-                "sys": self._sys_state}
+                "sys": self._sys_state,
+                "system_registers": self._system_registers,
+                "v2_registers": self._v2_registers}
 
     @property
     def engines(self) -> list:
@@ -560,6 +717,295 @@ class Koolnova:
             _LOGGER.error("[EFF] Error writing {} to modbus".format(val))
             raise UpdateValueError('Error writing to modbus updated value')    
         self._efficiency = val
+
+    async def async_set_v2_parameters(self,
+                                        hum:bool | None = None,
+                                        af:bool | None = None,
+                                        stop:bool | None = None,
+                                        eco:bool | None = None,
+                                        efi:int | None = None,
+                                        din2:bool | None = None,
+                                        din1:bool | None = None,
+                                        aux1:bool | None = None,
+                                        heating:bool | None = None,
+                                        pump:bool | None = None,
+                                        k5:bool | None = None,
+                                        k6:bool | None = None,
+                                        ) -> dict:
+        ''' Set Koolnova v2 system parameters '''
+        raw = await self._async_v2_register_raw(
+            "40074_parameters",
+            self._client.async_v2_parameters,
+        )
+        for bit, value in (
+            (15, hum),
+            (14, af),
+            (12, stop),
+            (11, eco),
+            (6, din2),
+            (5, din1),
+            (4, aux1),
+            (3, heating),
+            (2, pump),
+            (1, k5),
+            (0, k6),
+        ):
+            if value is not None:
+                raw = Koolnova._replace_bit(raw, bit, bool(value))
+        if efi is not None:
+            efi = int(efi)
+            if efi < 0 or efi > 7:
+                raise UpdateValueError("efi must be between 0 and 7")
+            raw = (raw & ~0x0700) | (efi << 8)
+        return await self._async_write_v2_register(
+            "40074_parameters",
+            self._client.async_set_v2_parameters,
+            self._client.async_v2_parameters,
+            raw,
+        )
+
+    async def async_set_v2_active_modes(self,
+                                        radiant_floor_heating:bool | None = None,
+                                        radiant_floor_cooling:bool | None = None,
+                                        radiant_floor:bool | None = None,
+                                        dehumidification:bool | None = None,
+                                        heating:bool | None = None,
+                                        cooling:bool | None = None,
+                                        ventilation:bool | None = None,
+                                        ) -> dict:
+        ''' Set Koolnova v2 active modes '''
+        raw = await self._async_v2_register_raw(
+            "40075_active_modes",
+            self._client.async_v2_active_modes,
+        )
+        raw &= ~0x0080
+        for bit, value in (
+            (6, radiant_floor_heating),
+            (5, radiant_floor_cooling),
+            (4, radiant_floor),
+            (3, dehumidification),
+            (2, heating),
+            (1, cooling),
+            (0, ventilation),
+        ):
+            if value is not None:
+                raw = Koolnova._replace_bit(raw, bit, bool(value))
+        return await self._async_write_v2_register(
+            "40075_active_modes",
+            self._client.async_set_v2_active_modes,
+            self._client.async_v2_active_modes,
+            raw,
+        )
+
+    async def async_set_v2_temperature_limits(self,
+                                                max_heating_limit:float,
+                                                min_cooling_limit:float,
+                                                ) -> dict:
+        ''' Set Koolnova v2 temperature limits '''
+        return await self._async_write_v2_register(
+            "40076_temperature_limits",
+            self._client.async_set_v2_temperature_limits,
+            self._client.async_v2_temperature_limits,
+            max_heating_limit,
+            min_cooling_limit,
+        )
+
+    async def async_set_v2_auto_changeover_humidity(self,
+                                                    mode_when_water_above_threshold:int,
+                                                    mode_when_water_below_threshold:int,
+                                                    humidity_relay_threshold:int,
+                                                    ) -> dict:
+        ''' Set Koolnova v2 automatic changeover modes and humidity control '''
+        return await self._async_write_v2_register(
+            "40077_auto_changeover_humidity",
+            self._client.async_set_v2_auto_changeover_humidity,
+            self._client.async_v2_auto_changeover_humidity,
+            mode_when_water_above_threshold,
+            mode_when_water_below_threshold,
+            humidity_relay_threshold,
+        )
+
+    async def async_set_v2_system_time(self,
+                                        day:int,
+                                        hour:int,
+                                        minute:int,
+                                        ) -> dict:
+        ''' Set Koolnova v2 system time '''
+        return await self._async_write_v2_register(
+            "40078_system_time",
+            self._client.async_set_v2_system_time,
+            self._client.async_v2_system_time,
+            day,
+            hour,
+            minute,
+        )
+
+    async def async_set_v2_external_inputs(self,
+                                            din2_function:int,
+                                            din1_function:int,
+                                            ) -> dict:
+        ''' Set Koolnova v2 external input functions '''
+        return await self._async_write_v2_register(
+            "40079_external_inputs",
+            self._client.async_set_v2_external_inputs,
+            self._client.async_v2_external_inputs,
+            din2_function,
+            din1_function,
+        )
+
+    async def async_set_v2_opening_angle_z1_z8(self,
+                                                angle_code:int,
+                                                zone_index:int,
+                                                ) -> dict:
+        ''' Set Koolnova v2 opening angle for zones Z1 to Z8 '''
+        return await self._async_write_v2_register(
+            "40080_opening_angle_z1_z8",
+            self._client.async_set_v2_opening_angle_z1_z8,
+            self._client.async_v2_opening_angle_z1_z8,
+            angle_code,
+            zone_index,
+        )
+
+    async def async_set_v2_opening_angle_z9_z16(self,
+                                                angle_code:int,
+                                                zone_index:int,
+                                                ) -> dict:
+        ''' Set Koolnova v2 opening angle for zones Z9 to Z16 '''
+        return await self._async_write_v2_register(
+            "40081_opening_angle_z9_z16",
+            self._client.async_set_v2_opening_angle_z9_z16,
+            self._client.async_v2_opening_angle_z9_z16,
+            angle_code,
+            zone_index,
+        )
+
+    async def async_set_v2_valve_mask(self,
+                                        enabled_zone_indexes:list[int],
+                                        ) -> dict:
+        ''' Set Koolnova v2 valve mask '''
+        raw = 0
+        for zone_index in enabled_zone_indexes:
+            if zone_index < 0 or zone_index > 15:
+                raise UpdateValueError("zone_index must be between 0 and 15")
+            raw |= 1 << zone_index
+        return await self._async_write_v2_register(
+            "40085_valve_mask",
+            self._client.async_set_v2_valve_mask,
+            self._client.async_v2_valve_mask,
+            raw,
+        )
+
+    async def async_set_v2_zone_pump_enabled(self,
+                                                zone_index:int,
+                                                enabled:bool,
+                                                ) -> dict:
+        ''' Set one Koolnova v2 valve mask zone flag '''
+        if zone_index < 0 or zone_index > 15:
+            raise UpdateValueError("zone_index must be between 0 and 15")
+        raw = await self._async_v2_register_raw(
+            "40085_valve_mask",
+            self._client.async_v2_valve_mask,
+        )
+        raw = Koolnova._replace_bit(raw, zone_index, enabled)
+        return await self._async_write_v2_register(
+            "40085_valve_mask",
+            self._client.async_set_v2_valve_mask,
+            self._client.async_v2_valve_mask,
+            raw,
+        )
+
+    async def async_set_v2_pump_delay_valve_offset(self,
+                                                    valve_origin_offset:int,
+                                                    pump_delay_seconds:int,
+                                                    ) -> dict:
+        ''' Set Koolnova v2 pump delay and valve offset '''
+        return await self._async_write_v2_register(
+            "40086_pump_delay_valve_offset",
+            self._client.async_set_v2_pump_delay_valve_offset,
+            self._client.async_v2_pump_delay_valve_offset,
+            valve_origin_offset,
+            pump_delay_seconds,
+        )
+
+    async def async_set_v2_immersion_heater(self,
+                                            activation_delay_minutes:int,
+                                            activation_temperature_celsius:int,
+                                            ) -> dict:
+        ''' Set Koolnova v2 immersion heater settings '''
+        return await self._async_write_v2_register(
+            "40087_immersion_heater",
+            self._client.async_set_v2_immersion_heater,
+            self._client.async_v2_immersion_heater,
+            activation_delay_minutes,
+            activation_temperature_celsius,
+        )
+
+    async def async_set_v2_thermostat_block(self,
+                                            block_level:int,
+                                            ) -> dict:
+        ''' Set Koolnova v2 thermostat block level '''
+        return await self._async_write_v2_register(
+            "40088_thermostat_block",
+            self._client.async_set_v2_thermostat_block,
+            self._client.async_v2_thermostat_block,
+            block_level,
+        )
+
+    async def async_set_v2_auto_mode(self,
+                                    cooling_water_threshold_celsius:int,
+                                    heating_water_threshold_celsius:int,
+                                    ) -> dict:
+        ''' Set Koolnova v2 automatic mode water thresholds '''
+        return await self._async_write_v2_register(
+            "40089_auto_mode",
+            self._client.async_set_v2_auto_mode,
+            self._client.async_v2_auto_mode,
+            cooling_water_threshold_celsius,
+            heating_water_threshold_celsius,
+        )
+
+    async def async_set_v2_mixing_valve_ambient_temperatures(self,
+                                                            upper_ambient_temperature_celsius:int,
+                                                            lower_ambient_temperature_celsius:int,
+                                                            ) -> dict:
+        ''' Set Koolnova v2 mixing valve ambient temperatures '''
+        return await self._async_write_v2_register(
+            "40090_mixing_valve_ambient_temperatures",
+            self._client.async_set_v2_mixing_valve_ambient_temperatures,
+            self._client.async_v2_mixing_valve_ambient_temperatures,
+            upper_ambient_temperature_celsius,
+            lower_ambient_temperature_celsius,
+        )
+
+    async def async_set_v2_mixing_valve_water_temperatures(self,
+                                                            upper_water_temperature_celsius:int,
+                                                            lower_water_temperature_celsius:int,
+                                                            ) -> dict:
+        ''' Set Koolnova v2 mixing valve water temperatures '''
+        return await self._async_write_v2_register(
+            "40091_mixing_valve_water_temperatures",
+            self._client.async_set_v2_mixing_valve_water_temperatures,
+            self._client.async_v2_mixing_valve_water_temperatures,
+            upper_water_temperature_celsius,
+            lower_water_temperature_celsius,
+        )
+
+    async def async_set_v2_mixing_valve_mode_info(self,
+                                                    safety_factor_code:int,
+                                                    mode:int,
+                                                    cooling_supply_temperature_celsius:int,
+                                                    heating_supply_temperature_celsius:int,
+                                                    ) -> dict:
+        ''' Set Koolnova v2 mixing valve mode information '''
+        return await self._async_write_v2_register(
+            "40092_mixing_valve_mode_info",
+            self._client.async_set_v2_mixing_valve_mode_info,
+            self._client.async_v2_mixing_valve_mode_info,
+            safety_factor_code,
+            mode,
+            cooling_supply_temperature_celsius,
+            heating_supply_temperature_celsius,
+        )
 
     @property
     def debug(self) -> bool:

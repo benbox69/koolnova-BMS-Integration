@@ -22,6 +22,7 @@
                     "Parity": "Parity",
                     "Stopbits": "Stopbits",
                     "Timeout": "Timeout",
+                    "Update_interval": "Update interval in seconds",
                     "Debug": "Debug"
                 }
             },
@@ -37,7 +38,15 @@
                     "Reconnect_delay_min": "Reconnexion delay minimum",
                     "Reconnect_delay_max": "Reconnexion delay maximum",
                     "Timeout": "Timeout",
+                    "Update_interval": "Update interval in seconds",
                     "Debug": "Debug"
+                }
+            },
+            "table_version": {
+                "title": "Koolnova system version",
+                "description": "Select the Modbus register table used by your Koolnova system. Use auto detect if you are unsure.",
+                "data": {
+                    "Table_version": "Modbus table version"
                 }
             },
             "areas": {
@@ -58,6 +67,21 @@
         },
         "abort": {
             "already_configured": "This Koolnova controller is already configured"
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "title": "Koolnova BMS options",
+                "description": "Update the polling interval and Modbus RTU connection settings when available.",
+                "data": {
+                    "Device": "Device",
+                    "Update_interval": "Update interval in seconds"
+                }
+            }
+        },
+        "error": {
+            "cannot_connect": "Cannot connected to Koolnova system"
         }
     }
 }

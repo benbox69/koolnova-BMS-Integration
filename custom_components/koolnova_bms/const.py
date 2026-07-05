@@ -21,14 +21,25 @@ from .koolnova.const import (
 
 DOMAIN = "koolnova_bms"
 PLATFORMS: list[Platform] = [Platform.SENSOR,
+                                Platform.NUMBER,
                                 Platform.SELECT,
                                 Platform.SWITCH,
                                 Platform.CLIMATE]
+
+SERVICE_SET_V2_OPENING_ANGLE = "set_v2_opening_angle"
+SERVICE_GET_V2_LAST_OPENING_ANGLE = "get_v2_last_opening_angle"
+
+SERVICE_FIELD_ENTRY_ID = "entry_id"
+SERVICE_FIELD_ZONE_ID = "zone_id"
+SERVICE_FIELD_ANGLE = "angle"
 
 CONF_NAME = "koolnova-BMS-Integration"
 CONF_DEVICE_ID = "device_id"
 
 DEVICE_MANUFACTURER = "koolnova"
+
+CONF_UPDATE_INTERVAL = "Update_interval"
+DEFAULT_UPDATE_INTERVAL = 30
 
 #MIN_TIME_BETWEEN_UPDATES = timedelta(seconds=60)
 
@@ -37,10 +48,14 @@ GLOBAL_MODE_POS_2 = "heat"
 GLOBAL_MODE_POS_3 = "heating floor"
 GLOBAL_MODE_POS_4 = "refreshing floor"
 GLOBAL_MODE_POS_5 = "heating floor 2"
+GLOBAL_MODE_POS_6 = "ventilation"
+GLOBAL_MODE_POS_7 = "dehumidification"
 
 GLOBAL_MODE_TRANSLATION = {
+    int(GlobalMode.VENTILATION): GLOBAL_MODE_POS_6,
     int(GlobalMode.COLD): GLOBAL_MODE_POS_1,
     int(GlobalMode.HEAT): GLOBAL_MODE_POS_2,
+    int(GlobalMode.DEHUMIDIFICATION): GLOBAL_MODE_POS_7,
     int(GlobalMode.HEATING_FLOOR): GLOBAL_MODE_POS_3,
     int(GlobalMode.REFRESHING_FLOOR): GLOBAL_MODE_POS_4,
     int(GlobalMode.HEATING_FLOOR_2): GLOBAL_MODE_POS_5,
@@ -49,6 +64,16 @@ GLOBAL_MODE_TRANSLATION = {
 GLOBAL_MODES = [
     GLOBAL_MODE_POS_1,
     GLOBAL_MODE_POS_2,
+    GLOBAL_MODE_POS_3,
+    GLOBAL_MODE_POS_4,
+    GLOBAL_MODE_POS_5,
+]
+
+GLOBAL_MODES_V2 = [
+    GLOBAL_MODE_POS_6,
+    GLOBAL_MODE_POS_1,
+    GLOBAL_MODE_POS_2,
+    GLOBAL_MODE_POS_7,
     GLOBAL_MODE_POS_3,
     GLOBAL_MODE_POS_4,
     GLOBAL_MODE_POS_5,
