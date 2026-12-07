@@ -6,6 +6,7 @@ import asyncio
 
 from pymodbus.client import AsyncModbusSerialClient as ModbusClient
 from pymodbus.client import AsyncModbusTcpClient as ModbusTcpClient
+from pymodbus.exceptions import ConnectionException, ModbusIOException
 from pymodbus.pdu import ExceptionResponse
 
 from . import const
@@ -102,6 +103,50 @@ class Operations:
             raise InitialisationError('Mode ({}) not defined'.format(self._mode))
         _set_debug_logging(self._debug)
 
+    async def __async_ensure_connected(self) -> None:
+        """Reconnect the Modbus client when its connection was closed.
+
+        Must be called with `Operations._lock` held. Without this, a closed
+        connection is only reopened by pymodbus' own reconnect task, whose
+        delay grows up to `reconnect_delay_max` (300 s by default), and every
+        poll in the meantime fails with "Client Modbus not connected".
+
+        Returns:
+            None.
+        """
+        if self._client.connected:
+            return
+        _LOGGER.debug("Modbus client not connected, reconnecting")
+        await self._client.connect()
+        if not self._client.connected:
+            raise ModbusConnexionError('Client Modbus not connected')
+
+    def __drop_stalled_connection(self, err:Exception) -> None:
+        """Close a Modbus TCP connection that stopped answering.
+
+        A Wi-Fi bridge such as the Elfin EW11 can lose its TCP session (Wi-Fi
+        drop, bridge restart, settings change) while the socket still looks
+        open on the Home Assistant side. pymodbus then keeps sending requests
+        on that dead socket and only closes it after `retries + 3` aborted
+        requests, i.e. minutes of "No response received" errors. Late answers
+        to timed-out requests also show up as transaction id mismatches on the
+        same socket. Closing it right away lets the next request open a fresh
+        connection.
+
+        Args:
+            err: Exception raised by the Modbus request.
+
+        Returns:
+            None.
+        """
+        if self._mode != 'Modbus TCP':
+            return
+        if not isinstance(err, (ModbusIOException, ConnectionException, asyncio.TimeoutError)):
+            return
+        if self._client.connected:
+            _LOGGER.warning("Modbus TCP bridge not answering, closing the connection so the next request reopens it")
+            self._client.close()
+
     async def __async_read_register(self, reg:int) -> (int, bool):
         """Read one holding register (code 0x03)
 
@@ -113,8 +158,7 @@ class Operations:
         """
         async with Operations._lock:
             rr = None
-            if not self._client.connected:
-                raise ModbusConnexionError('Client Modbus not connected')
+            await self.__async_ensure_connected()
             try:
                 await asyncio.sleep(0.3)
                 _LOGGER.debug("reading holding register: {} - Slave: {}".format(hex(reg), self._addr))
@@ -124,6 +168,7 @@ class Operations:
                     return None, False
             except Exception as e:
                 _LOGGER.error("Modbus Error: {}".format(e))
+                self.__drop_stalled_connection(e)
                 return None, False
 
             if isinstance(rr, ExceptionResponse):
@@ -146,8 +191,7 @@ class Operations:
         """
         async with Operations._lock:
             rr = None
-            if not self._client.connected:
-                raise ModbusConnexionError('Client Modbus not connected')
+            await self.__async_ensure_connected()
             try:
                 await asyncio.sleep(0.3)
                 _LOGGER.debug("reading holding registers: {} - count: {} - Slave: {}".format(hex(start_reg), count, self._addr))
@@ -157,6 +201,7 @@ class Operations:
                     return None, False
             except Exception as e:
                 _LOGGER.error("{}".format(e))
+                self.__drop_stalled_connection(e)
                 return None, False
 
             if isinstance(rr, ExceptionResponse):
@@ -180,8 +225,7 @@ class Operations:
         async with Operations._lock:
             rq = None
             ret = True
-            if not self._client.connected:
-                raise ModbusConnexionError('Client Modbus not connected')
+            await self.__async_ensure_connected()
             try:
                 await asyncio.sleep(0.3)
                 _LOGGER.debug("writing single register: {} - Slave: {} - Val: {}".format(hex(reg), self._addr, hex(val)))
@@ -191,10 +235,11 @@ class Operations:
                     return False
             except Exception as e:
                 _LOGGER.error("{}".format(e))
+                self.__drop_stalled_connection(e)
                 return False
 
             if isinstance(rq, ExceptionResponse):
-                _LOGGER.error("Received modbus exception ({})".format(rr))
+                _LOGGER.error("Received modbus exception ({})".format(rq))
                 return False
             return ret
 

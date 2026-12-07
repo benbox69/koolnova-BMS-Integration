@@ -40,6 +40,9 @@ DEVICE_MANUFACTURER = "koolnova"
 
 CONF_UPDATE_INTERVAL = "Update_interval"
 DEFAULT_UPDATE_INTERVAL = 30
+# Consecutive failed polls served from the last good data before entities
+# become unavailable (a Wi-Fi Modbus bridge can miss a poll now and then).
+MAX_TOLERATED_POLL_FAILURES = 2
 
 #MIN_TIME_BETWEEN_UPDATES = timedelta(seconds=60)
 

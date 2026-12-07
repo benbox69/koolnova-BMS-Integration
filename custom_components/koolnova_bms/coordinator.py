@@ -12,6 +12,7 @@ from homeassistant.helpers.update_coordinator import (
 from .const import (
     DEFAULT_UPDATE_INTERVAL,
     DOMAIN,
+    MAX_TOLERATED_POLL_FAILURES,
 )
 
 from .koolnova.device import Koolnova
@@ -28,6 +29,7 @@ class KoolnovaCoordinator(DataUpdateCoordinator):
                 ) -> None:
         """ Class constructor """
         self._device = device
+        self._failed_polls = 0
         super().__init__(
             hass,
             _LOGGER,
@@ -42,12 +44,23 @@ class KoolnovaCoordinator(DataUpdateCoordinator):
         """ Fetch data from the Koolnova device. """
         try:
             data = await self._device.async_update_all_areas()
+            error = None if data is not None else "Koolnova device returned no update data"
         except Exception as err:
-            raise UpdateFailed(
-                f"Error communicating with Koolnova device: {err}"
-            ) from err
+            data = None
+            error = f"Error communicating with Koolnova device: {err}"
 
-        if data is None:
-            raise UpdateFailed("Koolnova device returned no update data")
+        if data is not None:
+            if self._failed_polls:
+                _LOGGER.info("Koolnova device answering again after %s failed poll(s)",
+                             self._failed_polls)
+            self._failed_polls = 0
+            return data
 
-        return data
+        self._failed_polls += 1
+        if self.data is not None and self._failed_polls <= MAX_TOLERATED_POLL_FAILURES:
+            # Keep the last good values for a short hiccup instead of making
+            # every entity unavailable until the next successful poll.
+            _LOGGER.warning("%s (failed poll %s/%s, keeping last values)",
+                            error, self._failed_polls, MAX_TOLERATED_POLL_FAILURES)
+            return self.data
+        raise UpdateFailed(error)
