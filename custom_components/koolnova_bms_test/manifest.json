@@ -1,6 +1,6 @@
 {
-    "domain": "koolnova_bms",
-    "name": "Koolnova BMS Modbus RS485",
+    "domain": "koolnova_bms_test",
+    "name": "Koolnova BMS Modbus RS485 (test)",
     "codeowners": ["@sinseman44"],
     "config_flow": true,
     "documentation": "https://github.com/sinseman44/koolnova-BMS-Integration",

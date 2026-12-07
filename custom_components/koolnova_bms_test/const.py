@@ -19,7 +19,7 @@ from .koolnova.const import (
     ZoneState,
 )
 
-DOMAIN = "koolnova_bms"
+DOMAIN = "koolnova_bms_test"
 PLATFORMS: list[Platform] = [Platform.SENSOR,
                                 Platform.NUMBER,
                                 Platform.SELECT,

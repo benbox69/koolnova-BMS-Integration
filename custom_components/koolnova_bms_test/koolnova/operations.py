@@ -14,7 +14,7 @@ from . import const
 _LOGGER = log.getLogger(__name__)
 
 _DEBUG_LOGGERS = (
-    "custom_components.koolnova_bms",
+    "custom_components.koolnova_bms_test",
     "pymodbus",
     "pymodbus.logging",
 )
